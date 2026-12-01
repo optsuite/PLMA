@@ -11,7 +11,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 from src.utils.data_utils import load_tai
-from src.finetune import mcmc_finetune, autoregressive_finetune
+from src.finetune import autoregressive_finetune, mcmc_finetune_single
 
 
 def get_config(n, lr=1e-4):
@@ -58,11 +58,11 @@ def driver(output_dir, repetitions=10, model_params=None, checkpoint=None,
                     checkpoint=checkpoint, verbose=verbose,
                 )
             else:
-                _, cost, _, run_time = mcmc_finetune(
+                _, cost, _, run_time = mcmc_finetune_single(
                     A / distance_scaler, B / flow_scaler, config,
                     opt / (distance_scaler * flow_scaler),
                     model_params=model_params,
-                    checkpoint=checkpoint, verbose=verbose,
+                    checkpoint=checkpoint, verbose=verbose, paired_search=False,
                 )
             cost = cost * distance_scaler * flow_scaler
                 

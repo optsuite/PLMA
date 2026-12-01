@@ -6,9 +6,8 @@ from torch.optim.lr_scheduler import MultiStepLR
 
 from src.generator import QAPGenerator
 from src.utils.utils import AverageMeter, num_param, TimeEstimator
-from src.utils.ops import qap_cost
-from src.backend.post_process import local_search
-from src.backend.sampling import sequential_sampling
+from src.backend.batch.backend import BatchQAPBackend
+from src.backend.sampling import local_search, sequential_sampling
 from src.models.model import QAPNet
 
 
@@ -61,9 +60,8 @@ class Trainer:
 
     def setup_mcpg_backend(self):
         assert self.device.type == "cuda", "MCPG backend requires CUDA."
-        from src.backend.qap_backend import QAPBackendGPU
-        self.backend = QAPBackendGPU(device=self.device)
-        self.backend.setup_rand_states(self.trainer_params["batch_size"] * self.plma_configs["num_samples"] * self.plma_configs["num_actions"])
+        self.backend = BatchQAPBackend(device=self.device)
+        self.backend.setup_rand_states(self.trainer_params["batch_size"] * self.plma_configs["num_samples"] * self.plma_configs["num_actions"], seed=self.args.seed)
 
     def run(self):
         for epoch in range(1, self.trainer_params["epochs"] + 1):
@@ -101,9 +99,14 @@ class Trainer:
         heatmap = self.model(D_batch, F_batch)
         
         # Get start states, run MCMC and local search
-        start_states, _, _ = sequential_sampling(heatmap.detach(), self.plma_configs["num_samples"], D_batch, F_batch) # [B, S, n]
+        if heatmap.dtype == torch.float32 and heatmap.shape[-1] <= 128:
+            start_states = self.backend.sample_permutations(heatmap.detach(), self.plma_configs["num_samples"])
+            # The sampler returns int32, which MCMC updates in place. Measure
+            # initial costs first; the CUDA cost avoids a [B,S,n,n] temporary.
+            initial_costs = self.backend.compute_cost(start_states, D_batch, F_batch)
+        else:
+            start_states, initial_costs, _ = sequential_sampling(heatmap.detach(), self.plma_configs["num_samples"], D_batch, F_batch)
         terminal_states = self.backend.mcmc_step(start_states, torch.exp(heatmap.detach()), self.plma_configs["chain_length"])
-        initial_costs = qap_cost(D_batch, F_batch, start_states)
         improved_states, improved_costs = local_search(terminal_states, D_batch, F_batch, self.backend, self.plma_configs["local_search_iter"], self.plma_configs.get("num_actions"))
         
         # Compute Loss

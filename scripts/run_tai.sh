@@ -7,4 +7,4 @@ echo "Running experiments on Taixxeyy instances"
 python -u driver/eval_tai.py \
     --checkpoint ./pretrained/qaplib.pth \
     --clipping_value 0.5 \
-    -r 10 --output_dir ./results/main/tai
+    -r "${1:-10}" --output_dir ./results/main/tai

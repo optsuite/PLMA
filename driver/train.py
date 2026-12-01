@@ -32,7 +32,8 @@ def args2dict(args):
     }
 
     optimizer_params = {
-        "optimizer": {"lr": args.lr},
+        # PyYAML can parse scientific notation such as 1e-4 as a string.
+        "optimizer": {"lr": float(args.lr)},
         "scheduler": {"milestones": args.milestones, "gamma": args.gamma},
     }
 

@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 from src.utils.data_utils import load_qaplib
-from src.finetune import mcmc_finetune
+from src.finetune import mcmc_finetune_single
 
 
 def load_instance_configs(config_path):
@@ -102,7 +102,7 @@ def driver(output_dir, repetitions=10, model_params=None, checkpoint=None,
         results = []
         for i in range(repetitions):
             distance_scaler, flow_scaler = A.max().item(), B.max().item()
-            _, cost, _, run_time = mcmc_finetune(
+            _, cost, _, run_time = mcmc_finetune_single(
                 A / distance_scaler, B / flow_scaler, config,
                 opt / (distance_scaler * flow_scaler),
                 model_params=current_model_params,

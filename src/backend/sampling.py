@@ -1,6 +1,18 @@
+"""Permutation sampling and the shared steps of PLMA fine-tuning."""
+
+from collections import OrderedDict
+import threading
+
 import torch
-from src.backend.post_process import local_search
+
 from src.utils.ops import qap_cost
+
+
+def local_search(states_batch, D_batch, F_batch, backend, local_search_iter=20, num_actions=20):
+    """Improve a copy of each permutation and return its final cost."""
+    improved = backend.local_search(states_batch.clone(), D_batch, F_batch, num_actions, local_search_iter)
+    return improved, backend.compute_cost(improved, D_batch, F_batch)
+
 
 def run_mcmc_and_improve(D_batch, F_batch, start_states, heatmap, backend, num_chains, chain_length, **kwargs):
     """
@@ -125,3 +137,77 @@ def sequential_sampling(heatmap, num_samples, D_batch, F_batch):
     costs = qap_cost(D_batch, F_batch, permutations) 
 
     return permutations, costs, logprobs
+
+
+def initial_permutations(heatmap, num_starts, D, F, *, use_graph, cache_graph):
+    """Draw the initial states for one instance using the original sampler."""
+    if (use_graph and heatmap.dtype == torch.float32
+            and torch.__version__.split("+")[0] == "2.4.0"
+            and torch.cuda.get_device_capability(heatmap.device) == (8, 0)):
+        return _graph_initial_permutations(heatmap, num_starts, cache_graph)
+    permutations, _, _ = sequential_sampling(heatmap, num_starts, D, F)
+    return permutations
+
+
+class _RowSampler:
+    def __init__(self, heatmap, starts):
+        self.logits = torch.empty_like(heatmap, memory_format=torch.contiguous_format)
+        device = heatmap.device
+        _, n, _ = heatmap.shape
+        self.used = torch.empty((1, starts, n), dtype=torch.bool, device=device)
+        self.perms = torch.empty((1, starts, n), dtype=torch.long, device=device)
+        self.row = torch.empty(1, dtype=torch.long, device=device)
+        self.graph = torch.cuda.CUDAGraph()
+        # No capture-time RNG draws or runtime inputs are consumed by capture.
+        # Use the same normalization and multinomial kernel as Categorical.sample.
+        capture = torch.cuda.Stream(device=device)
+        capture.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.device(device), torch.cuda.stream(capture):
+            self.graph.capture_begin()
+            try:
+                logits = self.logits.index_select(1, self.row).expand(-1, starts, -1)
+                masked = logits.masked_fill(self.used, float('-inf'))
+                prob = torch.distributions.Categorical(logits=masked, validate_args=False).probs.view(starts, n)
+                # PyTorch's one-sample multinomial uses an exponential race.
+                # Splitting out its three tensor ops also avoids a host sync in
+                # multinomial's input validation during capture.
+                noise = torch.empty_like(prob).exponential_()
+                torch.div(prob, noise, out=noise)
+                chosen = noise.argmax(dim=-1).view(1, starts)
+                self.perms.index_copy_(2, self.row, chosen.unsqueeze(2))
+                self.used.scatter_(2, chosen.unsqueeze(2), True)
+                self.row.add_(1)
+            finally:
+                self.graph.capture_end()
+        torch.cuda.current_stream(device).wait_stream(capture)
+
+    def draw(self, heatmap):
+        self.logits.copy_(heatmap)
+        self.used.zero_()
+        self.row.zero_()
+        for _ in range(heatmap.size(1)):
+            self.graph.replay()
+        return self.perms.clone()
+
+
+_local = threading.local()
+
+
+def _graph_initial_permutations(heatmap, starts, cache_enabled):
+    if not cache_enabled:
+        return _RowSampler(heatmap, starts).draw(heatmap)
+    if not hasattr(_local, "samplers"):
+        _local.samplers = OrderedDict()
+    samplers = _local.samplers
+    device = heatmap.device
+    stream = torch.cuda.current_stream(device)
+    key = (device, stream.cuda_stream, tuple(heatmap.shape), heatmap.dtype, starts,
+           torch.are_deterministic_algorithms_enabled())
+    sampler = samplers.get(key)
+    if sampler is None:
+        sampler = _RowSampler(heatmap, starts)
+        samplers[key] = sampler
+        if len(samplers) > 16:
+            samplers.popitem(last=False)
+    samplers.move_to_end(key)
+    return sampler.draw(heatmap)

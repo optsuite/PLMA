@@ -8,30 +8,20 @@ All commands below assume the current working directory is `bm/`.
 
 ### Compilation of CUDA Kernels to Python Shared Library
 
-The BM evaluation uses the CUDA backend in `src/backend/qap_solver_batch.cu`. The compiled shared library is included as:
-
-```text
-src/backend/qap_solver_batch.so
-```
-
-If the shared library is missing or incompatible with the local CUDA runtime, recompile it with:
+Build the BM CUDA backend from `src/backend/qap_solver_batch.cu`.
+Choose the architecture for your GPU. The command below targets the A100.
 
 ```bash
 cd src/backend
-module load cuda
-nvcc -Xcompiler -fPIC -shared -o qap_solver_batch.so qap_solver_batch.cu -lcublas -lcurand
+nvcc -O3 -arch=sm_80 -Xcompiler -fPIC -shared -o qap_solver_batch.so qap_solver_batch.cu
 cd ../..
 ```
 
-The CUDA module name may vary across clusters. If the environment requires a target GPU architecture, add the corresponding flag, such as `-arch=sm_80`.
-
 ### Python Environment
 
-The main PLMA environment is sufficient if it already contains the packages listed in `requirements.txt`. To create a standalone environment for this folder:
+Use the main PLMA CUDA environment and install the BM dependencies.
 
 ```bash
-conda create -n qap-bm python=3.10
-conda activate qap-bm
 pip install -r requirements.txt
 ```
 
@@ -40,7 +30,7 @@ pip install -r requirements.txt
 ### Running Scripts
 
 ```bash
-./run_bm.sh
+bash run_bm.sh
 ```
 
 Alternatively, the evaluation can be launched directly after activating the environment:

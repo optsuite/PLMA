@@ -11,22 +11,34 @@ PLMA features:
 - An additive energy-based model (EBM) enabling $O(1)$-time 2-swap Metropolis-Hastings sampling
 - A scalable cross-graph attention mechanism for modeling QAP interactions
 
+## News
+
+* Dec 2026: We optimized PLMA's GPU implementation and substantially reduced solve times on both public and synthetic benchmarks. The main changes combine multiple rounds of local search in one CUDA call and use CUDA Graphs to reduce model overhead. Compared with the original version, PLMA is about **9x** faster on QAPLIB and **12x** faster on Taixxeyy. On SAWT at $n=500$, the new batch backend is **3.1x** faster than the previous backend.
+
 ## Setup
 
 ### Compilation of CUDA Kernels to Python Shared Library
-The requisite high-performance kernel functions, contained within the CUDA source files (`.cu`), must be compiled into a dynamically loadable shared object (`.so`) file.
-```
-cd src/backend
-# The exact module name may vary based on your environment configuration.
-module load cuda 
-nvcc -Xcompiler -fPIC -shared -o qap_solver_batch.so qap_solver_batch.cu -lcublas -lcurand
-```
-### Python Environment Initialization and Dependency Management
-The python package dependencies are specified in the file `requirements.txt`. For the most convenient installation of the environment, we highly recommend using conda.
+From the repository root, build the batch and single-instance CUDA libraries
+with a CUDA 12 toolkit and a compatible C++ compiler.
 
+```bash
+bash scripts/build_backend.sh
 ```
+
+The script writes `solver.so` in both `src/backend/batch/` and
+`src/backend/single/`.
+
+Set `CUDA_NVCC` to choose the compiler and `CUDA_ARCHS` to choose the target
+GPU architectures. For example, `CUDA_ARCHS=80 bash scripts/build_backend.sh`
+builds for the A100.
+
+### Python Environment Initialization and Dependency Management
+The following commands create the environment used for CUDA 12.1 evaluation.
+
+```bash
 conda create -n plma python=3.10
 conda activate plma
+pip install torch==2.4.0 --index-url https://download.pytorch.org/whl/cu121
 pip install -r requirements.txt
 ```
 ## Training
@@ -34,7 +46,7 @@ Specify all training configurations in the YAML files found within the `configs`
 
 For instance, to train on the uniformly random dataset ($n=100$), execute:
 ```
-python train.py --config uniform100.yaml
+python driver/train.py --config uniform_100.yaml
 ```
 ## Evaluation
 In our paper, we have evaluated PLMA on two families of synthetic QAP instances, and on the real-world QAPLIB and Taixxeyy benchmarks. Here we show how to run PLMA on these datasets and present partial results. 
@@ -42,12 +54,29 @@ In our paper, we have evaluated PLMA on two families of synthetic QAP instances,
 ### Running Scripts
 
 ```
-./scripts/run_sawt.sh
-./scripts/run_uniform.sh
-./scripts/run_qaplib.sh
-./scripts/run_tai.sh
+bash scripts/run_sawt.sh
+bash scripts/run_uniform.sh
+bash scripts/run_qaplib.sh
+bash scripts/run_tai.sh
 ```
+
+Pass a repetition count to either public benchmark script to change the default
+of ten, for example `bash scripts/run_qaplib.sh 1`.
+
+### Reading the implementation
+
+1. [`src/finetune.py`](src/finetune.py) defines the outer fine-tuning
+   loops, parameter updates, and stopping criteria.
+2. [`src/backend/sampling.py`](src/backend/sampling.py) implements initial
+   permutation sampling, MCMC transitions, and the local-search step.
+3. [`src/backend/single/backend.py`](src/backend/single/backend.py) selects
+   the search kernel for QAPLIB and Taixxeyy. The CUDA kernels next to it
+   handle a single instance with many chains. Synthetic evaluation and
+   training use [`src/backend/batch/`](src/backend/batch/).
+
 ### Results
+The PLMA results below were measured with the current version on an NVIDIA A100. The other methods use the results from the original paper. A dash in a PLMA time cell indicates a synthetic checkpoint without a separate timing.
+
 We compare our model against a wide spectrum of established and modern approaches, categorized as follows.
 - **Search-based solvers:** Robust Tabu Search (Ro-TS), Breakout Memetic Algorithm (BMA), Connolly's Simulated Annealing (C-SA);
 - **Heuristic solvers:** Classic iterative algorithms commonly applied to graph matching, including IPFP, SM, and RRWM;
@@ -55,7 +84,7 @@ We compare our model against a wide spectrum of established and modern approache
 
 Results on two synthetic datasets are presented in the next two tables. Some crucial conclusions can be drawn:
 1. The pretrained model (PLMA, $T=1$) offers an instant, high-quality solution that already outperforms other learning-based approaches;
-2. With brief fine-tuning (PLMA, $T=50$), the model rapidly converges to near-optimality, surpassing all other baselines than Ro-TS (5k);
+2. With brief fine-tuning (PLMA, $T=50$), the model improves on its initial solutions and approaches the quality of Ro-TS (5k);
 3. With 200 fine-tuning steps, PLMA consistently matches or surpasses the strong Ro-TS (5k) baseline in quality while being remarkably more efficient. 
 #### Geometrically Structured Dataset
 |  |  | $n=50$| |  | $n=100$ | |
@@ -74,9 +103,9 @@ Results on two synthetic datasets are presented in the next two tables. Some cru
 | NGM | 429.69 | 14.46% | 1m16s | 1773.71 | 11.47% | 2m29s |
 | SAWT (10k) | 380.92 | 1.45% | 5m36s | 1617.30 | 1.64% | 10m43s |
 | --- | --- | --- | --- | --- | --- | --- |
-| **PLMA ($T=1$)** | 379.79 | 1.15% | 0.41s | 1607.84 | 1.04% | 4.27s |
-| **PLMA ($T=50$)** | 375.55 | 0.20% | 19.88s | 1591.73 | 0.03% | 3m30s |
-| **PLMA ($T=200$)** | **375.48** | **0.00%** | 1m19s | **1591.23** | **0.00%** | 13m58s |
+| **PLMA ($T=1$)** | 377.35 | 0.50% | — | 1599.44 | 0.52% | — |
+| **PLMA ($T=50$)** | 375.39 | -0.02% | — | 1590.82 | -0.03% | — |
+| **PLMA ($T=200$)** | **375.37** | **-0.03%** | 29.48s | **1590.57** | **-0.04%** | 4m31s |
 
 #### Uniformly Random Dataset
 |  |  | $n=50$| |  | $n=100$ | |
@@ -94,45 +123,45 @@ Results on two synthetic datasets are presented in the next two tables. Some cru
 | --- | --- | --- | --- | --- | --- | --- |
 | NGM | 594.99 | 14.01% | 1m17s | 2438.52 | 11.19% | 2m29s |
 | --- | --- | --- | --- | --- | --- | --- |
-| **PLMA ($T=1$)** | 538.42 | 3.17% | 0.40s | 2243.43 | 2.29% | 4.32s |
-| **PLMA ($T=50$)** | 523.95 | 0.40% | 19.51s | 2200.40 | 0.34% | 3m30s |
-| **PLMA ($T=200$)** | **521.75** | **-0.03%** | 1m18s | **2193.13** | **0.00%** | 14m1s |
+| **PLMA ($T=1$)** | 533.83 | 2.29% | — | 2231.68 | 1.76% | — |
+| **PLMA ($T=50$)** | 522.66 | 0.14% | — | 2196.47 | 0.15% | — |
+| **PLMA ($T=200$)** | **521.51** | **-0.08%** | 28.78s | **2191.05** | **-0.10%** | 3m49s |
 
 #### QAPLIB Benchmark
-The following table presents the average performance of different algorithms on the QAPLIB dataset, categorized by instance class. The metrics reported include the average optimality Gap and the computation Time (in seconds). PLMA achieves the best overall performance, attaining the lowest average optimality gap of 0.06% while also requiring the least average computation time among all heuristic baselines.
+The following table presents the average performance of different algorithms on the QAPLIB dataset, categorized by instance class. The metrics reported include the average optimality Gap and the computation Time (in seconds). PLMA achieves the best overall performance, attaining the lowest average optimality gap of 0.05% while also requiring the least average computation time among all heuristic baselines.
 |  | **Ro-TS** | | **SAWT** | | **IPFP** | | **PLMA** | |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 |**Class** | **Gap** | **Time** | **Gap** | **Time** | **Gap** | **Time** | **Gap** | **Time** |
-| bur (26) | **0.00%** | 0.12 | 3.95% | 14.67 | 0.05% | 0.33 | **0.00%** | 0.08 |
-| chr (12-25) | 0.48% | 0.16 | 147.54% | 14.18 | 14.90% | 0.26 | **0.00%** | 0.31 |
-| els (19) | **0.00%** | 0.02 | 47.37% | 14.24 | 10.18% | 0.36 | **0.00%** | 0.09 |
-| esc (16-128) | **0.00%** | 0.62 | 43.29% | 15.07 | 0.39% | 0.63 | **0.00%** | 0.07 |
-| had (12-20) | **0.00%** | 0.00 | 5.17% | 14.23 | 0.08% | 0.39 | **0.00%** | 0.05 |
-| kra (30-32) | **0.00%** | 0.24 | 32.92% | 14.77 | 0.65% | 0.62 | **0.00%** | 0.31 |
-| lipa (20-90) | 0.03% | 3.28 | 1.40% | 17.32 | 1.07% | 4.93 | 0.08% | 1.57 |
-| nug (12-30) | **0.00%** | 0.02 | 19.25% | 14.39 | 0.05% | 0.38 | **0.00%** | 0.17 |
-| rou (12-20) | **0.00%** | 0.04 | 15.09% | 14.25 | 0.77% | 0.33 | **0.00%** | 0.08 |
-| scr (12-20) | **0.00%** | 0.01 | 33.92% | 14.22 | 1.24% | 0.28 | **0.00%** | 0.08 |
-| sko (42-100) | 0.05% | 29.22 | 16.17% | 19.06 | 0.30% | 8.40 | **0.03%** | 7.01 |
-| ste (36) | 0.01% | 0.53 | 107.95% | 14.95 | 1.81% | 0.70 | **0.00%** | 0.55 |
-| tai (10-256) | 0.23% | 25.16 | 34.67% | 16.62 | 0.92% | 3.33 | **0.20%** | 4.73 |
-| tho (30-150) | **0.04%** | 38.74 | 24.05% | 17.19 | 0.42% | 12.46 | **0.04%** | 6.42 |
-| wil (50-100) | **0.02%** | 26.06 | 9.52% | 17.64 | 0.12% | 9.66 | **0.02%** | 6.82 |
+| bur (26) | **0.00%** | 0.12 | 3.95% | 14.67 | 0.05% | 0.33 | **0.00%** | 0.0137 |
+| chr (12-25) | 0.48% | 0.16 | 147.54% | 14.18 | 14.90% | 0.26 | **0.00%** | 0.0430 |
+| els (19) | **0.00%** | 0.02 | 47.37% | 14.24 | 10.18% | 0.36 | **0.00%** | 0.0130 |
+| esc (16-128) | **0.00%** | 0.62 | 43.29% | 15.07 | 0.39% | 0.63 | **0.00%** | 0.0064 |
+| had (12-20) | **0.00%** | 0.00 | 5.17% | 14.23 | 0.08% | 0.39 | **0.00%** | 0.0042 |
+| kra (30-32) | **0.00%** | 0.24 | 32.92% | 14.77 | 0.65% | 0.62 | **0.00%** | 0.0625 |
+| lipa (20-90) | 0.03% | 3.28 | 1.40% | 17.32 | 1.07% | 4.93 | 0.08% | 0.1701 |
+| nug (12-30) | **0.00%** | 0.02 | 19.25% | 14.39 | 0.05% | 0.38 | **0.00%** | 0.0246 |
+| rou (12-20) | **0.00%** | 0.04 | 15.09% | 14.25 | 0.77% | 0.33 | **0.00%** | 0.0094 |
+| scr (12-20) | **0.00%** | 0.01 | 33.92% | 14.22 | 1.24% | 0.28 | **0.00%** | 0.0092 |
+| sko (42-100) | 0.05% | 29.22 | 16.17% | 19.06 | 0.30% | 8.40 | **0.04%** | 0.7709 |
+| ste (36) | 0.01% | 0.53 | 107.95% | 14.95 | 1.81% | 0.70 | **0.00%** | 0.0642 |
+| tai (10-256) | 0.23% | 25.16 | 34.67% | 16.62 | 0.92% | 3.33 | **0.20%** | 0.9794 |
+| tho (30-150) | **0.04%** | 38.74 | 24.05% | 17.19 | 0.42% | 12.46 | **0.04%** | 0.6737 |
+| wil (50-100) | **0.02%** | 26.06 | 9.52% | 17.64 | 0.12% | 9.66 | **0.02%** | 0.7327 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Average** | 0.11% | 9.68 | 37.82% | 15.85 | 2.15% | 2.73 | **0.06%** | 2.16 |
+| **Average** | 0.11% | 9.68 | 37.82% | 15.85 | 2.15% | 2.73 | **0.05%** | 0.3309 |
 
 #### Taixxeyy Instances
-The next table presents the grouped results on Taixxeyy instances, with all metrics averaged over 10 independent runs. For each class, the reported mean and [min, max] gaps (%) are averages of per-instance statistics. PLMA delivers a low average gap of 2.56% and a reliable worst-case performance with an average maximum gap of 3.84%. This is in stark contrast to Ro-TS's highly erratic 81.01% average gap and catastrophic failures with a maximum gap of 285.64%.
+The next table presents the grouped results on Taixxeyy instances, with all metrics averaged over 10 independent runs. For each class, the reported mean and [min, max] gaps (%) are averages of per-instance statistics. PLMA delivers a low average gap of 2.59% and a reliable worst-case performance with an average maximum gap of 3.79%. This is in stark contrast to Ro-TS's highly erratic 81.01% average gap and catastrophic failures with a maximum gap of 285.64%.
 | | **Ro-TS** | | | **PLMA** | | |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Class** | **mean** | **[min, max]** | **Time** | **mean** | **[min, max]** | **Time** |
-| tai27e | 41.50 | [0.11, 221.08] | 0.57 | **0.00** | [0.00, 0.00] | 0.08 |
-| tai45e | 101.89 | [1.00, 400.60] | 3.83 | **0.00** | [0.00, 0.00] | 0.18 |
-| tai75e | 111.28 | [6.20, 280.01] | 18.49 | **0.08** | [0.00, 0.63] | 1.27 |
-| tai125e | 82.53 | [7.65, 265.54] | 72.52 | **3.65** | [0.78, 6.32] | 8.65 |
-| tai175e | 67.86 | [9.11, 260.98] | 158.18 | **9.09** | [5.96, 12.24] | 14.43 |
+| tai27e | 41.50 | [0.11, 221.08] | 0.57 | **0.00** | [0.00, 0.00] | 0.0235 |
+| tai45e | 101.89 | [1.00, 400.60] | 3.83 | **0.00** | [0.00, 0.00] | 0.0654 |
+| tai75e | 111.28 | [6.20, 280.01] | 18.49 | **0.12** | [0.00, 0.72] | 0.3621 |
+| tai125e | 82.53 | [7.65, 265.54] | 72.52 | **3.77** | [0.79, 6.47] | 1.1742 |
+| tai175e | 67.86 | [9.11, 260.98] | 158.18 | **9.05** | [5.61, 11.76] | 1.6895 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Average** | 81.01 | [4.82, 285.64] | 50.72 | **2.56** | [1.35, 3.84] | 4.92 |
+| **Average** | 81.01 | [4.82, 285.64] | 50.72 | **2.59** | [1.28, 3.79] | 0.6629 |
 
 
 

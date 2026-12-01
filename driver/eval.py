@@ -28,14 +28,19 @@ def config_batch(args):
     Build a configuration dict for MCMC fine-tuning on synthetic datasets.
     """
     n = args.n
+    local_search_iter = args.local_search_iter
+    if local_search_iter is None:
+        local_search_iter = 2 * n if n in (20, 50, 100) else n
     config = {
+        "seed": args.seed,
         "num_finetune_steps": args.num_finetune_steps,
         "learning_rate": args.lr,
         "num_starts": args.num_starts,
         "num_chains": args.num_chains,
         "chain_length": args.chain_length if args.chain_length is not None else n // 3,
-        "local_search_iter": args.local_search_iter if args.local_search_iter is not None else n,
+        "local_search_iter": local_search_iter,
         "num_actions": args.num_actions if args.num_actions is not None else 2 * n,
+        "synthetic_cuda_graph": getattr(args, "synthetic_cuda_graph", False),
         "entropy_weight": 1 / n / np.log(n) if args.entropy_regu else 0,
         "initial_samples": None,
     }
@@ -56,7 +61,12 @@ if __name__ == "__main__":
     parser.add_argument('--num_starts', '-K', type=int, default=20, help='Number of independent starts')
     parser.add_argument('--num_chains', '-M', type=int, default=20, help='Number of MCMC chains per start')
     parser.add_argument('--chain_length', '-L', type=int, default=None, help='MCMC chain length; default n//3')
-    parser.add_argument('--local_search_iter', type=int, default=None, help='Local search iterations; default n')
+    parser.add_argument('--local_search_iter', type=int, default=None,
+                        help='Local search rounds (default 2*n for n=20, 50, 100 and n for other sizes)')
+    parser.add_argument('--synthetic_cuda_graph', '--synthetic-cuda-graph',
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help='Graph the MCMC model forward/backward. Automatic for long '
+                             'SM80 batches at n=20/50.')
     parser.add_argument('--num_actions', type=int, default=None, help='Number of local-search swap actions; default 2*n')
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--entropy_regu', action='store_true', help='Whether to use entropy regularization')
@@ -85,6 +95,17 @@ if __name__ == "__main__":
     D_root = f"./data/{args.dataset}/{args.dataset}_{n}_D.npy"
     F_root = f"./data/{args.dataset}/{args.dataset}_{n}_F.npy"
     F, D = load_synthetic(F_root, D_root)
+
+    if args.ar and args.synthetic_cuda_graph:
+        parser.error('The synthetic CUDA graph option requires MCMC fine-tuning')
+    if args.synthetic_cuda_graph is None:
+        # Ten-step cold calls favor eager. At the measured per-step saving,
+        # 50 steps leaves a margin over the one-time graph capture cost.
+        args.synthetic_cuda_graph = (
+            not args.ar and n in (20, 50) and len(D) > 1
+            and args.num_finetune_steps >= 50
+            and D.is_cuda and torch.cuda.get_device_capability(D.device) == (8, 0)
+        )
 
     model_params = {
         "init_dim": args.init_dim,
